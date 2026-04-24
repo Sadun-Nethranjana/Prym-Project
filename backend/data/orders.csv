@@ -1,0 +1,6 @@
+Product,Shade #,Shade Name,Hook Code,Eye Code,Quantity,Qty with tolerance,Sales Order,Line Item,Defect count
+BEXT-12,101,Pearl White,HK-001,EY-001,500,525,SO-1001,10,5
+BEXT-14,102,Soft Ivory,HK-002,EY-002,750,790,SO-1001,20,0
+BEXT-16,103,Ballet Pink,HK-003,EY-003,1200,1260,SO-1002,10,6
+BEXT-18,104,Midnight Black,HK-004,EY-004,2000,2100,SO-1003,10,4
+BEXT-20,105,Cafe Mocha,HK-005,EY-005,300,315,SO-1003,20,6
