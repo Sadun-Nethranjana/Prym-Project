@@ -113,6 +113,19 @@ in [config.toml](config.toml) is OS-agnostic — `data_path` is resolved
 relative to the config file's own directory, so you don't need to
 rewrite paths with backslashes.
 
+> **⚠ Don't run from inside OneDrive.** If you cloned into
+> `C:\Users\<you>\OneDrive\...` (e.g. OneDrive-redirected Desktop or
+> Documents), OneDrive will periodically lock `Detail10.xlsx` during sync
+> and you'll see repeated `file locked ([Errno 13] Permission denied)`
+> warnings. The app handles this — uvicorn keeps retrying — but it's
+> noisy and writes back to the sheet are flaky. The startup log will
+> say `data file is inside OneDrive` if you're affected. **Fixes** in
+> order of preference:
+>
+> 1. Move the project to a non-synced location: `git clone <url> C:\dev\he-vision`.
+> 2. Drop `--reload` for kiosk runs (`uvicorn backend.main:app --port 8000`) — `--reload` re-touches files on every code change, which makes OneDrive sync more often.
+> 3. Pause OneDrive sync before starting uvicorn: tray → OneDrive icon → ⚙ → **Pause syncing**.
+
 ---
 
 ## 4. Frontend (Vite + React)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -47,6 +48,38 @@ log.info(
     "config loaded: data_path=%s sheet=%s header_row=%d",
     cfg.data_path, cfg.xlsx_sheet or "(default)", cfg.header_row,
 )
+
+
+def _warn_if_in_onedrive(data_path: Path) -> None:
+    """Windows operators routinely clone the project into a OneDrive-synced
+    folder (e.g. OneDrive\\Desktop), then hit recurring file locks because
+    OneDrive grabs the xlsx during sync. Telling them up front is much
+    cheaper than letting them debug retry-loop logs."""
+    candidates = [
+        os.environ.get("OneDrive"),
+        os.environ.get("OneDriveCommercial"),
+        os.environ.get("OneDriveConsumer"),
+    ]
+    for root in candidates:
+        if not root:
+            continue
+        try:
+            data_path.resolve().relative_to(Path(root).resolve())
+        except ValueError:
+            continue
+        log.warning(
+            "data file is inside OneDrive (%s). OneDrive will periodically "
+            "lock the file during sync, causing retry warnings on startup "
+            "and during writes. The app handles this — uvicorn will keep "
+            "retrying — but for a smooth kiosk experience move the project "
+            "to a non-synced folder (e.g. C:\\dev\\he-vision) and run "
+            "without --reload. See WINDOWS.md § 7.",
+            root,
+        )
+        return
+
+
+_warn_if_in_onedrive(cfg.data_path)
 
 csv_store = CsvStore(cfg)
 sessions = SessionManager(csv_store)

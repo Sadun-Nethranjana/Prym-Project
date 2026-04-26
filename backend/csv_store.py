@@ -39,11 +39,13 @@ log = logging.getLogger(__name__)
 DEL_DATE_COL = "Del Date MM/DD/YY"
 
 
-# Per-attempt retry schedule for PermissionError on the data file. Absorbs
-# short OneDrive sync locks and the brief window when Excel saves a file.
-# Persistent unavailability (cloud-only hydration, Excel left open) is
-# bounded by the outer background-retry loop in main.py, not here.
-_LOCK_RETRY_DELAYS = (0.2, 0.5, 1.0, 2.0)            # ~3.7s
+# Per-attempt retry schedule for PermissionError on the data file. Sized
+# to absorb a typical OneDrive sync window (5–15s) inside a single
+# inner cycle, so the operator usually doesn't see the outer-loop
+# backoff kick in. Persistent unavailability (cloud-only hydration,
+# Excel left open) is bounded by the outer background-retry loop in
+# main.py, not here.
+_LOCK_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)            # ~15.5s
 
 # Windows file attribute set on OneDrive Files-On-Demand cloud-only
 # placeholders. See https://learn.microsoft.com/en-us/sharepoint/files-on-demand-windows
