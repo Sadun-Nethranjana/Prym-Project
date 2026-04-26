@@ -38,12 +38,20 @@ log = logging.getLogger(__name__)
 DEL_DATE_COL = "Del Date MM/DD/YY"
 
 
-# Retry schedule for PermissionError on the data file. On Windows, Excel
-# takes an exclusive write lock on .xlsx files and OneDrive can briefly
-# lock files mid-sync; both surface as [Errno 13]. A short backoff
-# absorbs transient cases (sync, save-on-close); persistent locks
-# (Excel left open) get a clear error after exhausting these.
-_LOCK_RETRY_DELAYS_SEC = (0.2, 0.5, 1.0, 2.0)
+# Retry schedules for PermissionError on the data file. On Windows, Excel
+# takes an exclusive write lock on .xlsx files and OneDrive locks files
+# during sync or Files-On-Demand hydration; both surface as [Errno 13].
+#
+# Two schedules so startup and runtime can have different budgets:
+#   SHORT — runtime writes during a session. Must not block the kiosk
+#     operator, so we give up quickly and rely on the in-memory state
+#     (the next successful write reconciles).
+#   LONG — startup reads. OneDrive sync / placeholder hydration can hold
+#     a file for tens of seconds, and the app can't serve until load
+#     succeeds, so we wait far longer. Persistent locks (Excel left open)
+#     still surface as a clear error after the budget is spent.
+_LOCK_RETRY_DELAYS_SHORT = (0.2, 0.5, 1.0, 2.0)            # ~3.7s
+_LOCK_RETRY_DELAYS_LONG = (0.5, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0, 5.0)  # ~26.5s
 
 T = TypeVar("T")
 
@@ -62,9 +70,13 @@ def _locked_file_hint(path: Path) -> str:
 def _retry_on_lock(fn: Callable[[], T], *, label: str, fatal: bool, path: Path) -> T | None:
     """Retry fn() on PermissionError. Startup paths set fatal=True and
     re-raise with an actionable message; runtime paths set fatal=False
-    so a transient lock doesn't crash the kiosk mid-session."""
+    so a transient lock doesn't crash the kiosk mid-session.
+
+    The schedule follows fatal: startup gets the long budget (must
+    succeed, can wait), runtime gets the short one (must not block)."""
+    delays = _LOCK_RETRY_DELAYS_LONG if fatal else _LOCK_RETRY_DELAYS_SHORT
     last_err: PermissionError | None = None
-    for delay in (0.0, *_LOCK_RETRY_DELAYS_SEC):
+    for delay in (0.0, *delays):
         if delay:
             time.sleep(delay)
         try:
