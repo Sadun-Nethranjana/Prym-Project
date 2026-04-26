@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from pydantic import ValidationError
 from . import config as app_config
 from datetime import date
 
-from .csv_store import CsvStore
+from .csv_store import CsvStore, NotReadyError
 from .messages import (
     AdminDataMsg,
     AdminLoadMsg,
@@ -51,10 +52,47 @@ csv_store = CsvStore(cfg)
 sessions = SessionManager(csv_store)
 
 
+# User-visible message when a WebSocket op is attempted before load() has
+# finished. Hits during Windows + OneDrive cold starts where Detail10.xlsx
+# is hydrating from the cloud.
+NOT_READY_MESSAGE = (
+    "Data sheet is still loading from OneDrive — please try again in a moment."
+)
+
+
+async def _load_with_retry() -> None:
+    """Load the data file in the background, retrying forever with bounded
+    exponential backoff. Lets uvicorn boot even when Detail10.xlsx is
+    a cloud-only OneDrive placeholder, mid-sync, or briefly locked by
+    Excel — none of those should crash the kiosk."""
+    delay = 1.0
+    max_delay = 30.0
+    while True:
+        try:
+            await asyncio.to_thread(csv_store.load)
+            csv_store.loading_error = None
+            log.info("csv_store ready")
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            csv_store.loading_error = str(e)
+            log.warning("csv_store.load failed (%s) — retrying in %.1fs", e, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, max_delay)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
-    csv_store.load()
-    yield
+    load_task = asyncio.create_task(_load_with_retry(), name="csv_store_load")
+    try:
+        yield
+    finally:
+        load_task.cancel()
+        try:
+            await load_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
 
 app = FastAPI(lifespan=lifespan)
@@ -135,9 +173,14 @@ async def ws_ui(ws: WebSocket) -> None:
                     continue
                 start = _parse_date(msg.start_date)
                 end = _parse_date(msg.end_date)
-                rows, total = csv_store.get_rows(start, end)
+                try:
+                    rows, total = csv_store.get_rows(start, end)
+                    columns = csv_store.get_columns()
+                except NotReadyError:
+                    await _send(ws, ErrorMsg(message=NOT_READY_MESSAGE))
+                    continue
                 await _send(ws, AdminDataMsg(
-                    columns=csv_store.get_columns(),
+                    columns=columns,
                     rows=rows,
                     total=total,
                 ))
@@ -146,7 +189,11 @@ async def ws_ui(ws: WebSocket) -> None:
                 if session_id is None:
                     await _send(ws, ErrorMsg(message="not logged in"))
                     continue
-                hit = csv_store.lookup(msg.sales_order, msg.line_item)
+                try:
+                    hit = csv_store.lookup(msg.sales_order, msg.line_item)
+                except NotReadyError:
+                    await _send(ws, ErrorMsg(message=NOT_READY_MESSAGE))
+                    continue
                 if hit is None:
                     await _send(ws, ErrorMsg(message="No order found for that Sales Order + Line Item."))
                     continue

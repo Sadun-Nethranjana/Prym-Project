@@ -16,7 +16,7 @@ from fastapi import WebSocket
 from pydantic import BaseModel
 
 from .config import Role
-from .csv_store import CsvStore
+from .csv_store import CsvStore, NotReadyError
 from .messages import RowFields
 
 log = logging.getLogger(__name__)
@@ -160,7 +160,17 @@ class SessionManager:
         if self._active_session_id == session_id:
             self._active_session_id = None
         if s.row_index is not None:
-            await self.csv_store.update_defect_count(s.row_index, s.count)
+            try:
+                await self.csv_store.update_defect_count(s.row_index, s.count)
+            except NotReadyError:
+                # Defense-in-depth: a session can only have row_index set
+                # via a successful lookup (which requires a loaded store),
+                # so this branch should be unreachable. Log and keep going
+                # rather than crash if the invariant ever breaks.
+                log.warning(
+                    "stop(%s): csv_store not ready — defect count not persisted",
+                    session_id,
+                )
         log.info("detection stopped: session=%s final_count=%d", session_id, s.count)
         return s
 
@@ -170,5 +180,11 @@ class SessionManager:
         if not s or not s.active or s.row_index is None:
             return None
         s.count += 1
-        await self.csv_store.update_defect_count(s.row_index, s.count)
+        try:
+            await self.csv_store.update_defect_count(s.row_index, s.count)
+        except NotReadyError:
+            log.warning(
+                "increment(%s): csv_store not ready — defect count not persisted",
+                session_id,
+            )
         return s.count

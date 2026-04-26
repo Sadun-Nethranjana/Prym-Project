@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import time
 from collections.abc import Callable
 from datetime import date
@@ -38,45 +39,82 @@ log = logging.getLogger(__name__)
 DEL_DATE_COL = "Del Date MM/DD/YY"
 
 
-# Retry schedules for PermissionError on the data file. On Windows, Excel
-# takes an exclusive write lock on .xlsx files and OneDrive locks files
-# during sync or Files-On-Demand hydration; both surface as [Errno 13].
-#
-# Two schedules so startup and runtime can have different budgets:
-#   SHORT — runtime writes during a session. Must not block the kiosk
-#     operator, so we give up quickly and rely on the in-memory state
-#     (the next successful write reconciles).
-#   LONG — startup reads. OneDrive sync / placeholder hydration can hold
-#     a file for tens of seconds, and the app can't serve until load
-#     succeeds, so we wait far longer. Persistent locks (Excel left open)
-#     still surface as a clear error after the budget is spent.
-_LOCK_RETRY_DELAYS_SHORT = (0.2, 0.5, 1.0, 2.0)            # ~3.7s
-_LOCK_RETRY_DELAYS_LONG = (0.5, 1.0, 2.0, 3.0, 5.0, 5.0, 5.0, 5.0)  # ~26.5s
+# Per-attempt retry schedule for PermissionError on the data file. Absorbs
+# short OneDrive sync locks and the brief window when Excel saves a file.
+# Persistent unavailability (cloud-only hydration, Excel left open) is
+# bounded by the outer background-retry loop in main.py, not here.
+_LOCK_RETRY_DELAYS = (0.2, 0.5, 1.0, 2.0)            # ~3.7s
+
+# Windows file attribute set on OneDrive Files-On-Demand cloud-only
+# placeholders. See https://learn.microsoft.com/en-us/sharepoint/files-on-demand-windows
+_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
 
 T = TypeVar("T")
+
+
+class NotReadyError(RuntimeError):
+    """Raised by store ops when load() hasn't completed yet — typically
+    while OneDrive is hydrating a cloud-only Detail10.xlsx on Windows.
+    WebSocket handlers translate this to a 'data is loading' ErrorMsg
+    instead of crashing the connection."""
 
 
 def _locked_file_hint(path: Path) -> str:
     return (
         f"could not access {path} — file is locked. "
         f"Likely causes: (1) Excel has the file open (close it; check "
-        f"Task Manager for stray EXCEL.EXE); (2) OneDrive is mid-sync "
-        f"or the file is a cloud-only placeholder (right-click → "
-        f"'Always keep on this device'); (3) consider moving the "
-        f"project out of OneDrive (see WINDOWS.md § 7)."
+        f"Task Manager for stray EXCEL.EXE); (2) OneDrive is mid-sync; "
+        f"(3) the file is a cloud-only placeholder showing a cloud icon "
+        f"in Explorer (right-click → 'Always keep on this device' to "
+        f"download it permanently); (4) consider moving the project "
+        f"out of OneDrive (see WINDOWS.md § 7)."
     )
 
 
-def _retry_on_lock(fn: Callable[[], T], *, label: str, fatal: bool, path: Path) -> T | None:
-    """Retry fn() on PermissionError. Startup paths set fatal=True and
-    re-raise with an actionable message; runtime paths set fatal=False
-    so a transient lock doesn't crash the kiosk mid-session.
+def _is_cloud_only_placeholder(path: Path) -> bool:
+    """True if `path` is a OneDrive Files-On-Demand cloud-only stub.
+    Windows-only — returns False on macOS/Linux (st_file_attributes
+    is absent there)."""
+    try:
+        attrs = os.stat(path).st_file_attributes  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return False
+    return bool(attrs & _FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
 
-    The schedule follows fatal: startup gets the long budget (must
-    succeed, can wait), runtime gets the short one (must not block)."""
-    delays = _LOCK_RETRY_DELAYS_LONG if fatal else _LOCK_RETRY_DELAYS_SHORT
+
+def _hydrate_if_placeholder(path: Path) -> None:
+    """Trigger OneDrive download if `path` is a cloud-only placeholder.
+    Reading any byte initiates hydration. We don't wait for it to
+    finish — the outer retry loop in main.py will reattempt load()
+    and pick up the file once OneDrive has it locally."""
+    if not _is_cloud_only_placeholder(path):
+        return
+    log.info(
+        "%s is a OneDrive cloud-only placeholder — reading first byte to "
+        "trigger hydration; will retry once download completes",
+        path.name,
+    )
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except PermissionError as e:
+        # Hydration trigger is best-effort; the actual read attempt below
+        # surfaces any persistent lock.
+        log.info("hydration trigger blocked (%s) — OneDrive is still busy", e)
+
+
+def _retry_on_lock(fn: Callable[[], T], *, label: str, fatal: bool, path: Path) -> T | None:
+    """Retry fn() on PermissionError with a short budget (~3.7s).
+
+    fatal=True: re-raise PermissionError with an actionable message after
+    the budget is spent. The caller (load() during startup) is wrapped
+    in main.py's background retry loop, which absorbs the longer waits.
+
+    fatal=False: log + return None. Used for in-session writes where a
+    transient lock must not crash the kiosk; the in-memory state is
+    correct and the next successful write reconciles."""
     last_err: PermissionError | None = None
-    for delay in (0.0, *delays):
+    for delay in (0.0, *_LOCK_RETRY_DELAYS):
         if delay:
             time.sleep(delay)
         try:
@@ -114,17 +152,36 @@ class CsvStore:
         self._is_xlsx = self.path.suffix.lower() in {".xlsx", ".xlsm"}
         # 1-based column index of Defect count; cached after load() for xlsx.
         self._xlsx_defect_col: int | None = None
+        # Most recent load() failure, exposed to handlers so the browser
+        # can show the operator a useful message while we keep retrying.
+        self.loading_error: str | None = None
 
     # ---------- column shortcuts ---------------------------------------
 
     def _col(self, field_name: str) -> str:
         return self.config.column(field_name)
 
+    def is_ready(self) -> bool:
+        return self._df is not None
+
+    def _require_loaded(self) -> pd.DataFrame:
+        if self._df is None:
+            raise NotReadyError(
+                self.loading_error
+                or "data sheet has not finished loading yet"
+            )
+        return self._df
+
     # ---------- public API ---------------------------------------------
 
     def load(self) -> None:
         if not self.path.exists():
             raise FileNotFoundError(f"data file not found: {self.path}")
+
+        # Windows + OneDrive Files-On-Demand: kick the placeholder so
+        # OneDrive starts downloading before pandas tries to open it.
+        # No-op on macOS/Linux and on already-local files.
+        _hydrate_if_placeholder(self.path)
 
         df = self._read()
 
@@ -165,15 +222,14 @@ class CsvStore:
         log.info("loaded %d rows from %s", len(df), self.path)
 
     def lookup(self, sales_order: str, line_item: str) -> tuple[int, RowFields] | None:
-        if self._df is None:
-            raise RuntimeError("CsvStore.load() must be called before lookup()")
+        df = self._require_loaded()
 
         so = self._col("sales_order")
         li = self._col("line_item")
-        mask = (self._df[so].astype(str) == str(sales_order)) & (
-            self._df[li].astype(str) == str(line_item)
+        mask = (df[so].astype(str) == str(sales_order)) & (
+            df[li].astype(str) == str(line_item)
         )
-        matches = self._df[mask]
+        matches = df[mask]
         if matches.empty:
             return None
 
@@ -194,9 +250,8 @@ class CsvStore:
 
     def get_columns(self) -> list[str]:
         """All columns in sheet-native order, for the admin table header."""
-        if self._df is None:
-            raise RuntimeError("CsvStore.load() must be called before get_columns()")
-        return [str(c) for c in self._df.columns]
+        df = self._require_loaded()
+        return [str(c) for c in df.columns]
 
     def get_rows(self, start_date: date | None, end_date: date | None) -> tuple[list[dict[str, str]], int]:
         """Return (filtered_rows, total_rows).
@@ -206,10 +261,7 @@ class CsvStore:
         with errors='coerce' turns them into NaT, which compares False).
         Every cell is stringified so the payload is JSON-safe.
         """
-        if self._df is None:
-            raise RuntimeError("CsvStore.load() must be called before get_rows()")
-
-        df = self._df
+        df = self._require_loaded()
         total = len(df)
 
         if (start_date or end_date) and DEL_DATE_COL in df.columns:
@@ -240,11 +292,10 @@ class CsvStore:
 
     async def update_defect_count(self, row_index: int, count: int) -> None:
         async with self._lock:
-            if self._df is None:
-                raise RuntimeError("CsvStore.load() must be called before update_defect_count()")
+            df = self._require_loaded()
 
             defect_col = self._col("defect_count")
-            self._df.at[row_index, defect_col] = count
+            df.at[row_index, defect_col] = count
 
             if self._is_xlsx:
                 await asyncio.to_thread(self._write_xlsx_cell, row_index, count)
