@@ -272,6 +272,7 @@ async def ws_pi(ws: WebSocket) -> None:
 
     session = sessions.attach_pi_to_active(ws)
     if session is None:
+        log.info("pi ws rejected: no active detection session")
         await _send(ws, ErrorMsg(message="no active session — start detection in the UI first"))
         await ws.close(code=1008)
         return
