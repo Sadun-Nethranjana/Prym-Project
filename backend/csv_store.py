@@ -18,8 +18,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import TypeVar
 
 import pandas as pd
 from openpyxl import load_workbook
@@ -33,6 +36,50 @@ log = logging.getLogger(__name__)
 # Del Date column — used only by the admin panel's date filter.
 # Retarget here if the source sheet renames this column.
 DEL_DATE_COL = "Del Date MM/DD/YY"
+
+
+# Retry schedule for PermissionError on the data file. On Windows, Excel
+# takes an exclusive write lock on .xlsx files and OneDrive can briefly
+# lock files mid-sync; both surface as [Errno 13]. A short backoff
+# absorbs transient cases (sync, save-on-close); persistent locks
+# (Excel left open) get a clear error after exhausting these.
+_LOCK_RETRY_DELAYS_SEC = (0.2, 0.5, 1.0, 2.0)
+
+T = TypeVar("T")
+
+
+def _locked_file_hint(path: Path) -> str:
+    return (
+        f"could not access {path} — file is locked. "
+        f"Likely causes: (1) Excel has the file open (close it; check "
+        f"Task Manager for stray EXCEL.EXE); (2) OneDrive is mid-sync "
+        f"or the file is a cloud-only placeholder (right-click → "
+        f"'Always keep on this device'); (3) consider moving the "
+        f"project out of OneDrive (see WINDOWS.md § 7)."
+    )
+
+
+def _retry_on_lock(fn: Callable[[], T], *, label: str, fatal: bool, path: Path) -> T | None:
+    """Retry fn() on PermissionError. Startup paths set fatal=True and
+    re-raise with an actionable message; runtime paths set fatal=False
+    so a transient lock doesn't crash the kiosk mid-session."""
+    last_err: PermissionError | None = None
+    for delay in (0.0, *_LOCK_RETRY_DELAYS_SEC):
+        if delay:
+            time.sleep(delay)
+        try:
+            return fn()
+        except PermissionError as e:
+            last_err = e
+            log.warning("%s: file locked (%s); retrying in %.1fs", label, e, delay)
+    assert last_err is not None  # loop body always sets it before exit
+    if fatal:
+        raise PermissionError(f"{label}: {_locked_file_hint(path)}") from last_err
+    log.error(
+        "%s: %s — in-memory count retained; next successful write will reconcile",
+        label, _locked_file_hint(path),
+    )
+    return None
 
 
 def _f(x) -> float:
@@ -190,7 +237,16 @@ class CsvStore:
             if self._is_xlsx:
                 await asyncio.to_thread(self._write_xlsx_cell, row_index, count)
             else:
-                await asyncio.to_thread(self._df.to_csv, self.path, index=False)
+                await asyncio.to_thread(self._write_csv)
+
+    def _write_csv(self) -> None:
+        # Whole-file rewrite. Same fail-soft contract as _write_xlsx_cell:
+        # log + retain in-memory state if a transient lock prevents disk write.
+        assert self._df is not None
+        _retry_on_lock(
+            lambda: self._df.to_csv(self.path, index=False),
+            label=f"rewrite {self.path.name}", fatal=False, path=self.path,
+        )
 
     # ---------- internals ----------------------------------------------
 
@@ -204,8 +260,17 @@ class CsvStore:
 
         if self._is_xlsx:
             sheet = self.config.xlsx_sheet if self.config.xlsx_sheet is not None else 0
-            return pd.read_excel(self.path, sheet_name=sheet, header=header_pd, dtype=dtype)
-        return pd.read_csv(self.path, header=header_pd, dtype=dtype)
+            df = _retry_on_lock(
+                lambda: pd.read_excel(self.path, sheet_name=sheet, header=header_pd, dtype=dtype),
+                label=f"read {self.path.name}", fatal=True, path=self.path,
+            )
+        else:
+            df = _retry_on_lock(
+                lambda: pd.read_csv(self.path, header=header_pd, dtype=dtype),
+                label=f"read {self.path.name}", fatal=True, path=self.path,
+            )
+        assert df is not None  # fatal=True guarantees non-None or raise
+        return df
 
     def _sheet(self, wb):
         return wb[self.config.xlsx_sheet] if self.config.xlsx_sheet else wb.active
@@ -214,7 +279,7 @@ class CsvStore:
         defect_col = self._col("defect_count")
         header_row = self.config.header_row
 
-        if self._is_xlsx:
+        def _do_xlsx() -> None:
             wb = load_workbook(self.path)
             ws = self._sheet(wb)
             col_idx = ws.max_column + 1
@@ -222,7 +287,8 @@ class CsvStore:
             for r in range(header_row + 1, ws.max_row + 1):
                 ws.cell(row=r, column=col_idx, value=0)
             wb.save(self.path)
-        else:
+
+        def _do_csv() -> None:
             # CSV: safe to rewrite — no formatting to preserve.
             df = pd.read_csv(
                 self.path,
@@ -232,26 +298,45 @@ class CsvStore:
             df[defect_col] = 0
             df.to_csv(self.path, index=False)
 
-    def _find_defect_col_1based(self) -> int:
-        defect_col = self._col("defect_count")
-        wb = load_workbook(self.path, read_only=True)
-        ws = self._sheet(wb)
-        header_row = self.config.header_row
-        for col in range(1, ws.max_column + 1):
-            if ws.cell(row=header_row, column=col).value == defect_col:
-                wb.close()
-                return col
-        wb.close()
-        raise RuntimeError(
-            f"'{defect_col}' column not found on row {header_row} of "
-            f"sheet {self.config.xlsx_sheet!r} in {self.path}"
+        _retry_on_lock(
+            _do_xlsx if self._is_xlsx else _do_csv,
+            label=f"add {defect_col} column to {self.path.name}",
+            fatal=True, path=self.path,
         )
 
+    def _find_defect_col_1based(self) -> int:
+        defect_col = self._col("defect_count")
+
+        def _do() -> int:
+            wb = load_workbook(self.path, read_only=True)
+            ws = self._sheet(wb)
+            header_row = self.config.header_row
+            for col in range(1, ws.max_column + 1):
+                if ws.cell(row=header_row, column=col).value == defect_col:
+                    wb.close()
+                    return col
+            wb.close()
+            raise RuntimeError(
+                f"'{defect_col}' column not found on row {header_row} of "
+                f"sheet {self.config.xlsx_sheet!r} in {self.path}"
+            )
+
+        col = _retry_on_lock(_do, label=f"locate {defect_col} column", fatal=True, path=self.path)
+        assert col is not None
+        return col
+
     def _write_xlsx_cell(self, row_index: int, count: int) -> None:
-        wb = load_workbook(self.path)
-        ws = self._sheet(wb)
         # pandas 0-based row_index + header_row + 1 = Excel row number.
         # (header_row is 1-based; data starts at header_row + 1.)
         excel_row = row_index + self.config.header_row + 1
-        ws.cell(row=excel_row, column=self._xlsx_defect_col, value=count)
-        wb.save(self.path)
+
+        def _do() -> None:
+            wb = load_workbook(self.path)
+            ws = self._sheet(wb)
+            ws.cell(row=excel_row, column=self._xlsx_defect_col, value=count)
+            wb.save(self.path)
+
+        # fatal=False: if Excel/OneDrive is holding the file mid-session,
+        # don't crash the kiosk. The in-memory count is already correct;
+        # the next successful write to this row overwrites stale state.
+        _retry_on_lock(_do, label=f"write defect count to row {excel_row}", fatal=False, path=self.path)
