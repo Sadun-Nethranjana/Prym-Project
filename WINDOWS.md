@@ -150,6 +150,10 @@ port 8000, so WebSockets work end-to-end.
 3. Confirm details — you land on the detection screen with a live counter at 0.
 4. In a **third** terminal, fire some defect events:
 
+   > ⚠ Both mocks attach to whichever detection session is currently
+   > active. If you skip step 3, the server immediately closes the
+   > socket with code 1008 and the mock will exit after 1–2 messages.
+
    **Python mock** (uses the same venv):
    ```powershell
    .venv\Scripts\python.exe tools\fake_pi.py --count 5

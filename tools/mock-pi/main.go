@@ -10,11 +10,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -47,8 +49,44 @@ func main() {
 	}
 	defer conn.CloseNow()
 
+	// Reader goroutine: surfaces server-initiated close frames (e.g. 1008
+	// "no active session") that would otherwise only show up as an opaque
+	// OS-level write error a few frames later.
+	var (
+		closeMu  sync.Mutex
+		closeErr error
+	)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				closeMu.Lock()
+				closeErr = err
+				closeMu.Unlock()
+				return
+			}
+		}
+	}()
+
 	for i := 1; i <= *count; i++ {
 		if err := wsjson.Write(ctx, conn, incrementMsg{Type: "increment"}); err != nil {
+			// Give the reader a brief moment to surface the close frame —
+			// on Windows the write often errors before the reader has
+			// returned with the structured close reason.
+			select {
+			case <-readerDone:
+			case <-time.After(200 * time.Millisecond):
+			}
+			closeMu.Lock()
+			cerr := closeErr
+			closeMu.Unlock()
+
+			var ce websocket.CloseError
+			if errors.As(cerr, &ce) {
+				log.Fatalf("send %d/%d failed: server closed connection (status=%d): %s (is a detection session actually running in the UI?)",
+					i, *count, ce.Code, ce.Reason)
+			}
 			log.Fatalf("send %d/%d failed: %v", i, *count, err)
 		}
 		log.Printf("  sent increment %d/%d", i, *count)
