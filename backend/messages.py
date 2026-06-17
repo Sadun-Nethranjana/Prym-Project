@@ -26,12 +26,23 @@ class LookupMsg(BaseModel):
     line_item: str
 
 
+class StartJobMsg(BaseModel):
+    type: Literal["start_job"] = "start_job"
+    item: str
+    order: str
+
+
 class StartMsg(BaseModel):
     type: Literal["start"] = "start"
 
 
 class StopMsg(BaseModel):
     type: Literal["stop"] = "stop"
+
+
+class ManualDefectCountMsg(BaseModel):
+    type: Literal["manual_defect_count"] = "manual_defect_count"
+    defect_count: int
 
 
 class AdminLoadMsg(BaseModel):
@@ -42,7 +53,7 @@ class AdminLoadMsg(BaseModel):
 
 
 UiClientMsg = Annotated[
-    Union[LoginMsg, LookupMsg, StartMsg, StopMsg, AdminLoadMsg],
+    Union[LoginMsg, LookupMsg, StopMsg, AdminLoadMsg, StartJobMsg, ManualDefectCountMsg],
     Field(discriminator="type"),
 ]
 ui_client_adapter: TypeAdapter[UiClientMsg] = TypeAdapter(UiClientMsg)
@@ -65,6 +76,7 @@ class RowFields(BaseModel):
     eye_code: str
     quantity: float
     qty_with_tolerance: float
+    defect_count: int = 0
 
 
 class RowMsg(BaseModel):

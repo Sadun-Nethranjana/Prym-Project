@@ -5,8 +5,9 @@ export type Role = "worker" | "admin";
 export type ClientMsg =
   | { type: "login"; email: string; role: Role }
   | { type: "lookup"; sales_order: string; line_item: string }
-  | { type: "start" }
+  | { type: "start_job"; item: string; order: string }
   | { type: "stop" }
+  | { type: "manual_defect_count"; defect_count: number }
   | { type: "admin_load"; start_date?: string; end_date?: string };   // "YYYY-MM-DD"
 
 export interface RowFields {
@@ -17,6 +18,7 @@ export interface RowFields {
   eye_code: string;
   quantity: number;
   qty_with_tolerance: number;
+  defect_count: number;
 }
 
 export type AdminRow = Record<string, string>;

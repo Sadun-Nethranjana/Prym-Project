@@ -225,18 +225,19 @@ class CsvStore:
 
     def lookup(self, sales_order: str, line_item: str) -> tuple[int, RowFields] | None:
         df = self._require_loaded()
-
         so = self._col("sales_order")
         li = self._col("line_item")
-        mask = (df[so].astype(str) == str(sales_order)) & (
-            df[li].astype(str) == str(line_item)
-        )
+        
+        mask = (df[so].astype(str) == str(sales_order)) & (df[li].astype(str) == str(line_item))
         matches = df[mask]
+        
         if matches.empty:
             return None
-
+            
         row_index = int(matches.index[0])
         row = matches.iloc[0]
+        
+        # Restored to original clean mapping without reading defect_count columns
         fields = RowFields(
             product=str(row[self._col("product")]),
             shade_number=str(row[self._col("shade_number")]),
@@ -245,6 +246,7 @@ class CsvStore:
             eye_code=str(row[self._col("eye_code")]),
             quantity=_f(row[self._col("quantity")]),
             qty_with_tolerance=_f(row[self._col("qty_with_tolerance")]),
+            defect_count=int(_f(row[self._col("defect_count")])),
         )
         return row_index, fields
 

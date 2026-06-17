@@ -126,6 +126,14 @@ class SessionManager:
             return_exceptions=True,
         )
 
+    async def broadcast_to_ui(self, msg):
+        for s in self._sessions.values():
+            if s.ui_ws:
+                try:
+                    await s.ui_ws.send_json(msg.model_dump())
+                except:
+                    pass
+
     # ---------- detection-session lifecycle ------------------------------
 
     def set_lookup(
@@ -146,10 +154,10 @@ class SessionManager:
         s = self._sessions.get(session_id)
         if not s or s.row_index is None:
             return None
-        s.count = 0
+        s.count = s.row_fields.defect_count if s.row_fields is not None else 0
         s.active = True
         self._active_session_id = session_id
-        log.info("detection started: session=%s row=%d", session_id, s.row_index)
+        log.info("detection started: session=%s row=%d starting_count=%d", session_id, s.row_index, s.count)
         return s
 
     async def stop(self, session_id: str) -> Session | None:

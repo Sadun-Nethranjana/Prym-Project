@@ -18,9 +18,12 @@ interface Options {
  * orphan sockets or leave a stale onclose armed to trigger a reconnect.
  */
 export function useUiSocket({ onMessage, url }: Options) {
-  const wsUrl =
-    url ??
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/ui`;
+  // Default to the page host so remote devices connect back to the server
+  // that served the page. Falls back to localhost:8000 in non-browser envs.
+  const defaultHost = typeof window !== "undefined" ? window.location.hostname : "127.0.0.1";
+  const wsScheme = typeof window !== "undefined" && window.location.protocol === "https:" ? "wss" : "ws";
+  const wsDefault = `${wsScheme}://${defaultHost}:8000/ws/ui`;
+  const wsUrl = url ?? wsDefault;
 
   const [status, setStatus] = useState<Status>("connecting");
   const wsRef = useRef<WebSocket | null>(null);

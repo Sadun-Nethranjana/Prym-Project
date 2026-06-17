@@ -18,6 +18,12 @@ DEFAULT_CONFIG_NAME = "config.toml"
 Role = Literal["worker", "admin"]
 
 
+@dataclass
+class WorkerRecord:
+    name: str
+    email: str
+
+
 # Internal field name -> default column header as it would appear in the sheet.
 DEFAULT_COLUMNS: dict[str, str] = {
     "sales_order": "Sales Order",
@@ -33,10 +39,11 @@ DEFAULT_COLUMNS: dict[str, str] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass
 class AuthConfig:
     worker_email: str
     admin_email: str
+    additional_workers: list[WorkerRecord] = field(default_factory=list)
 
     def role_for(self, email: str) -> Role | None:
         """Return the role for an email, or None if the email is unknown."""
@@ -45,10 +52,18 @@ class AuthConfig:
             return "worker"
         if e == self.admin_email.lower():
             return "admin"
+        for worker in self.additional_workers:
+            if e == worker.email.lower():
+                return "worker"
         return None
 
+    def all_workers(self) -> list[WorkerRecord]:
+        records = [WorkerRecord(name=self.worker_email, email=self.worker_email)]
+        records.extend(self.additional_workers)
+        return records
 
-@dataclass(frozen=True)
+
+@dataclass
 class Config:
     auth: AuthConfig
     data_path: Path
@@ -89,7 +104,25 @@ def load(config_path: Path | None = None) -> Config:
         raise ValueError(
             "[auth].worker_email and admin_email must be different"
         )
-    auth = AuthConfig(worker_email=worker_email, admin_email=admin_email)
+
+    additional_workers_raw = auth_raw.get("additional_workers") or {}
+    additional_workers: list[WorkerRecord] = []
+    for key, worker_def in additional_workers_raw.items():
+        if not isinstance(worker_def, dict):
+            continue
+        email = worker_def.get("email")
+        if not email:
+            raise ValueError(
+                f"[auth.additional_workers.{key}] must include an email"
+            )
+        name = worker_def.get("name") or key or email
+        additional_workers.append(WorkerRecord(name=name, email=email))
+
+    auth = AuthConfig(
+        worker_email=worker_email,
+        admin_email=admin_email,
+        additional_workers=additional_workers,
+    )
 
     storage = doc.get("storage") or {}
     raw_path = storage.get("data_path")

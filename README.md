@@ -26,12 +26,11 @@ persisted into the source CSV so the planner always has the latest number.
 
 ### 1. Backend
 
-```bash
-cd /Users/mnimesh/cleartoken/utils/personal/he-vision
-python3.13 -m venv .venv        # already done if you see ./.venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/uvicorn backend.main:app --reload --port 8000
-```
+cd C:\Users\sadun\he-vision\he-vision
+.venv\Scripts\Activate.ps1
+uvicorn backend.main:app --reload --port 8000
+
+
 
 ### Configuration
 
@@ -58,11 +57,10 @@ doesn't already have one.
 
 ### 2. Frontend
 
-```bash
-cd frontend
+cd C:\Users\sadun\he-vision\he-vision\frontend
 npm install
 npm run dev
-```
+
 
 Open **http://localhost:5173**. The Vite dev server proxies `/ws` to the
 backend on port 8000, so WebSockets just work.

@@ -32,3 +32,7 @@ header_row = 3
 
 [storage.columns]
 qty_with_tolerance = "Qty with tollerence"   # typo lives in the source sheet
+
+# Added worker account
+[auth.additional_workers.Sadun_Nethranjana]
+email = "sadun@123.com"

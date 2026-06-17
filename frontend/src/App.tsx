@@ -8,8 +8,10 @@ import { OrderEntryView } from "@/views/OrderEntryView";
 import { OrderDetailsView } from "@/views/OrderDetailsView";
 import { DetectionView } from "@/views/DetectionView";
 import { AdminPanelView } from "@/views/AdminPanelView";
+import { SectionSelect } from "@/views/SectionSelect";
 
-type View = "login" | "order_entry" | "order_details" | "detection" | "admin";
+type View = "login" | "order_entry" | "order_details" | "detection" | "admin" | "section_select";
+type Section = "glue" | "cutting" | "finished";
 
 const SALES_ORDER_COL = "Sales Order";
 const LINE_ITEM_COL = "Line Item";
@@ -26,6 +28,7 @@ interface State {
   count: number;
   error?: string;
   stoppedBanner?: string;
+  selectedSection?: Section;
   // Admin-specific
   adminColumns: string[];
   adminRows: AdminRow[];
@@ -44,7 +47,8 @@ type Action =
   | { t: "BACK_TO_ENTRY" }
   | { t: "LOGOUT" }
   | { t: "ADMIN_DATA"; columns: string[]; rows: AdminRow[]; total: number }
-  | { t: "ADMIN_ROW_UPDATE"; salesOrder: string; lineItem: string; defectCount: number };
+  | { t: "ADMIN_ROW_UPDATE"; salesOrder: string; lineItem: string; defectCount: number }
+  | { t: "SECTION_CHOSEN"; section: Section }
 
 const initial: State = {
   view: "login",
@@ -63,7 +67,7 @@ function reducer(s: State, a: Action): State {
         ...s,
         sessionId: a.sessionId,
         role: a.role,
-        view: a.role === "admin" ? "admin" : "order_entry",
+        view: a.role === "admin" ? "admin" : "section_select",
         error: undefined,
       };
     case "LOOKUP_REQUESTED":
@@ -114,6 +118,11 @@ function reducer(s: State, a: Action): State {
       // admin will see the new value next time they widen the filter).
       return touched ? { ...s, adminRows: rows } : s;
     }
+    case "SECTION_CHOSEN":
+      if (a.section === "glue") {
+        return { ...s, view: "order_entry", selectedSection: a.section };
+      }
+      return { ...s, error: `Feature '${a.section}' is a future extension.` };
   }
 }
 
@@ -237,7 +246,8 @@ export default function App() {
             lineItem={state.lineItem}
             fields={state.row}
             disabled={reconnecting}
-            onConfirm={() => send({ type: "start" })}
+            onConfirm={() => send({ type: "start_job", item: state.row!.product, order: state.salesOrder! })}
+            onManualSave={(count) => send({ type: "manual_defect_count", defect_count: count })}
             onBack={() => dispatch({ t: "BACK_TO_ENTRY" })}
             onLogout={() => dispatch({ t: "LOGOUT" })}
           />
@@ -268,6 +278,15 @@ export default function App() {
             reconnecting={reconnecting}
             flashKeys={flashKeysRef.current}
             onApply={adminApply}
+            onLogout={() => dispatch({ t: "LOGOUT" })}
+          />
+        );
+      case "section_select":
+        return (
+          <SectionSelect
+            key="section"
+            onChoose={(section) => dispatch({ t: "SECTION_CHOSEN", section })}
+            message={state.error}
             onLogout={() => dispatch({ t: "LOGOUT" })}
           />
         );

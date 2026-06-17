@@ -1,192 +1,279 @@
-import { useEffect, useRef, useState } from "react";
-import { RefreshCcw, CalendarRange } from "lucide-react";
-import { AppHeader } from "@/components/AppHeader";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { cn } from "@/lib/utils";
-import type { AdminRow } from "@/types/messages";
+﻿import React, { useState, useEffect } from 'react';
 
 interface Props {
   email: string;
   columns: string[];
-  rows: AdminRow[];
+  rows: any[];
   total: number;
   reconnecting?: boolean;
-  /** Sales-Order:Line-Item keys that just ticked, used to flash their cells. */
   flashKeys: Set<string>;
   onApply: (startDate: string | undefined, endDate: string | undefined) => void;
   onLogout: () => void;
 }
 
-const SALES_ORDER_COL = "Sales Order";
-const LINE_ITEM_COL = "Line Item";
-const DEFECT_COUNT_COL = "Defect count";
-
-function rowKey(row: AdminRow): string {
-  return `${row[SALES_ORDER_COL] ?? ""}::${row[LINE_ITEM_COL] ?? ""}`;
-}
-
-export function AdminPanelView({
-  email,
-  columns,
-  rows,
+export function AdminPanelView({ 
+  email, 
+  columns, 
+  rows, 
   total,
-  reconnecting,
-  flashKeys,
-  onApply,
-  onLogout,
+  onLogout, 
+  onApply 
 }: Props) {
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
-  const hasLoaded = useRef(false);
+  // use `email` in a no-op to satisfy strict TS checks when it's unused elsewhere
+  void email;
+  // State to track which sidebar tab is selected
+  const [activeTab, setActiveTab] = useState<'sap' | 'worker'>('sap');
+  
+  // Form input states
+  const [workerName, setWorkerName] = useState('');
+  const [workerEmail, setWorkerEmail] = useState('');
+  const [message, setMessage] = useState('');
+  const [workers, setWorkers] = useState<{ name: string; email: string; role: string }[]>([]);
+  const [workersError, setWorkersError] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
-  // Pull the initial unfiltered dataset when the view first mounts.
-  useEffect(() => {
-    if (!hasLoaded.current) {
-      hasLoaded.current = true;
-      onApply(undefined, undefined);
+  const fetchWorkers = async () => {
+    setWorkersError('');
+    try {
+      const response = await fetch('/api/admin/workers');
+      const data = await response.json();
+
+      if (data.status === 'ok') {
+        setWorkers(data.workers ?? []);
+      } else {
+        setWorkersError(data.message || 'Unable to load worker list.');
+      }
+    } catch (error) {
+      setWorkersError('Failed to load worker list.');
     }
+  };
+
+  // Load production data and worker list on mount
+  useEffect(() => {
+    onApply(undefined, undefined);
+    fetchWorkers();
   }, [onApply]);
 
-  const apply = (e: React.FormEvent) => {
+  // Handle submitting the new member form
+  const handleAddWorker = async (e: React.FormEvent) => {
     e.preventDefault();
-    onApply(start || undefined, end || undefined);
-  };
+    setMessage('');
 
-  const resetFilter = () => {
-    setStart("");
-    setEnd("");
-    onApply(undefined, undefined);
+    try {
+      const response = await fetch('/api/admin/add-worker', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: workerName, email: workerEmail }),
+      });
+      const data = await response.json();
+      
+      if (data.status === 'success') {
+        setMessage('✅ Worker added successfully!');
+        setWorkerName('');
+        setWorkerEmail('');
+        fetchWorkers();
+      } else {
+        setMessage(`❌ Error: ${data.message}`);
+      }
+    } catch (error) {
+      setMessage('❌ Failed to connect to server');
+    }
   };
-
   return (
-    <div className="flex min-h-screen flex-col bg-grid">
-      <AppHeader
-        email={email}
-        role="admin"
-        reconnecting={reconnecting ?? false}
-        onLogout={onLogout}
-      />
-
-      {/* Section title */}
-      <section className="mx-auto w-full max-w-[1400px] px-6 pt-6">
-        <h1 className="text-xl font-semibold leading-none tracking-tight">
-          Production dashboard
-        </h1>
-      </section>
-
-      {/* Filter bar */}
-      <section className="mx-auto w-full max-w-[1400px] px-6 pt-4">
-        <form
-          onSubmit={apply}
-          className="flex flex-wrap items-end gap-4 rounded-xl border bg-card p-4 shadow-sm"
-        >
-          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-            <CalendarRange className="h-4 w-4" />
-            Del Date filter
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="start">From</Label>
-            <Input
-              id="start"
-              type="date"
-              value={start}
-              onChange={(e) => setStart(e.target.value)}
-              className="h-10 w-44 text-base"
-              disabled={reconnecting}
-            />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="end">To</Label>
-            <Input
-              id="end"
-              type="date"
-              value={end}
-              onChange={(e) => setEnd(e.target.value)}
-              className="h-10 w-44 text-base"
-              disabled={reconnecting}
-            />
-          </div>
-          <Button type="submit" size="default" disabled={reconnecting}>
-            <RefreshCcw className="h-4 w-4" /> Apply
-          </Button>
-          {(start || end) && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="default"
-              onClick={resetFilter}
-              disabled={reconnecting}
-            >
-              Clear
-            </Button>
-          )}
-          <div className="ml-auto text-sm text-muted-foreground">
-            Showing <span className="font-medium text-foreground">{rows.length}</span> of{" "}
-            <span className="font-medium text-foreground">{total}</span> rows
-          </div>
-        </form>
-      </section>
-
-      {/* Table */}
-      <main className="mx-auto w-full max-w-[1400px] flex-1 px-6 py-6">
-        <div className="overflow-auto rounded-xl border bg-card shadow-sm" style={{ maxHeight: "70vh" }}>
-          <table className="w-full border-collapse text-sm">
-            <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
-              <tr>
-                {columns.map((c) => (
-                  <th
-                    key={c}
-                    className={cn(
-                      "whitespace-nowrap border-b px-3 py-2 text-left font-medium text-muted-foreground",
-                      c === DEFECT_COUNT_COL && "bg-primary/10 text-primary",
-                    )}
-                  >
-                    {c}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={columns.length || 1}
-                    className="px-4 py-10 text-center text-muted-foreground"
-                  >
-                    No rows match this filter.
-                  </td>
-                </tr>
-              ) : (
-                rows.map((row) => {
-                  const key = rowKey(row);
-                  const isFlashing = flashKeys.has(key);
-                  return (
-                    <tr key={key} className="odd:bg-background even:bg-muted/30">
-                      {columns.map((c) => {
-                        const isDefect = c === DEFECT_COUNT_COL;
-                        return (
-                          <td
-                            key={c}
-                            className={cn(
-                              "whitespace-nowrap border-b px-3 py-2",
-                              isDefect && "font-medium tabular-nums text-primary",
-                              isDefect && isFlashing && "animate-flash",
-                            )}
-                          >
-                            {row[c] ?? ""}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+    <div className="flex h-screen bg-blue-50">
+      
+      {/* LEFT SIDEBAR */}
+      <div className="w-64 bg-slate-800 border-r border-slate-700 flex flex-col text-white">
+        <div className="p-4 border-b border-slate-700 font-bold text-lg">
+          Admin Portal
         </div>
-      </main>
+        <nav className="flex-1 p-4 space-y-2">
+          <button 
+            onClick={() => setActiveTab('sap')}
+            className={`w-full text-left px-4 py-3 rounded-md font-medium transition-all ${
+              activeTab === 'sap' 
+                ? 'bg-blue-600 text-white shadow-lg' 
+                : 'text-gray-300 hover:bg-slate-700'
+            }`}
+          >
+            📊 Production Data
+          </button>
+          <button 
+            onClick={() => setActiveTab('worker')}
+            className={`w-full text-left px-4 py-3 rounded-md font-medium transition-all ${
+              activeTab === 'worker' 
+                ? 'bg-blue-600 text-white shadow-lg' 
+                : 'text-gray-300 hover:bg-slate-700'
+            }`}
+          >
+            👤 Worker Database
+          </button>
+        </nav>
+        <div className="p-4 border-t border-slate-700">
+          <button
+            onClick={onLogout}
+            className="w-full text-sm text-red-400 hover:text-red-300 font-medium"
+          >
+            Log out
+          </button>
+        </div>
+      </div>
+
+      {/* MAIN DISPLAY AREA */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        
+        {/* Header bar */}
+        <header className="bg-white border-b border-gray-300 px-6 py-4 shadow-sm">
+          <h1 className="text-2xl font-bold text-gray-800">
+            {activeTab === 'sap' ? 'Production Dashboard' : 'Worker Management'}
+          </h1>
+        </header>
+
+        {/* Dynamic Content Panel */}
+        <main className="flex-1 overflow-x-hidden overflow-y-auto p-8 bg-blue-50">
+          
+          {activeTab === 'sap' ? (
+            <div className="bg-white p-8 rounded-lg shadow-md border border-gray-300">
+              <div className="mb-6">
+                <h3 className="text-xl font-semibold mb-4 text-gray-800">Production Data Sheet</h3>
+                <div className="flex gap-4 mb-4">
+                  <input 
+                    type="date" 
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="border-2 border-gray-300 rounded-md px-4 py-2 focus:outline-none focus:border-blue-500"
+                    placeholder="Start date"
+                  />
+                  <input 
+                    type="date" 
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="border-2 border-gray-300 rounded-md px-4 py-2 focus:outline-none focus:border-blue-500"
+                    placeholder="End date"
+                  />
+                  <button
+                    onClick={() => onApply(startDate || undefined, endDate || undefined)}
+                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-md transition-colors"
+                  >
+                    Filter
+                  </button>
+                </div>
+              </div>
+              
+              {columns.length > 0 && rows.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse">
+                    <thead>
+                      <tr className="bg-gray-100 border-b-2 border-gray-300">
+                        {columns.map((col) => (
+                          <th key={col} className="px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row, idx) => (
+                        <tr key={idx} className="border-b border-gray-200 hover:bg-blue-50">
+                          {columns.map((col) => (
+                            <td key={`${idx}-${col}`} className="px-4 py-3 text-sm text-gray-800">
+                              {String(row[col] || '-')}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="mt-4 text-xs text-gray-500">Showing {rows.length} of {total} records</p>
+                </div>
+              ) : (
+                <p className="text-gray-600">No data available. Try adjusting the date filters.</p>
+              )}
+            </div>
+          ) : (
+            /* WORKER DATABASE FORM */
+            <div className="max-w-lg mx-auto bg-white p-8 rounded-lg shadow-md border border-gray-300">
+              <h3 className="text-2xl font-bold mb-2 text-gray-800">Add New Team Member</h3>
+              <p className="text-gray-600 text-sm mb-6">Register a new worker to the system</p>
+              
+              {message && (
+                <div className={`mb-4 p-3 rounded-md text-sm font-medium ${
+                  message.includes('✅') 
+                    ? 'bg-green-100 text-green-800 border border-green-300' 
+                    : 'bg-red-100 text-red-800 border border-red-300'
+                }`}>
+                  {message}
+                </div>
+              )}
+              
+              <form onSubmit={handleAddWorker} className="space-y-5">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Full Name</label>
+                  <input 
+                    type="text" 
+                    value={workerName}
+                    onChange={(e) => setWorkerName(e.target.value)}
+                    required
+                    className="w-full border-2 border-gray-300 rounded-md px-4 py-2 focus:outline-none focus:border-blue-500 focus:bg-blue-50"
+                    placeholder="John Doe"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Email Address</label>
+                  <input 
+                    type="email" 
+                    value={workerEmail}
+                    onChange={(e) => setWorkerEmail(e.target.value)}
+                    required
+                    className="w-full border-2 border-gray-300 rounded-md px-4 py-2 focus:outline-none focus:border-blue-500 focus:bg-blue-50"
+                    placeholder="worker@prym.local"
+                  />
+                </div>
+                <button 
+                  type="submit"
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-md transition-colors shadow-md"
+                >
+                  Save Member Account
+                </button>
+              </form>
+
+              <div className="mt-8">
+                <h4 className="text-lg font-semibold text-gray-800 mb-4">Registered workers</h4>
+                {workersError && (
+                  <p className="mb-4 text-sm text-red-700">{workersError}</p>
+                )}
+                {workers.length > 0 ? (
+                  <div className="overflow-x-auto border border-gray-200 rounded-lg">
+                    <table className="min-w-full divide-y divide-gray-200">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Email</th>
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Role</th>
+                        </tr>
+                      </thead>
+                      <tbody className="bg-white divide-y divide-gray-200">
+                        {workers.map((worker) => (
+                          <tr key={worker.email} className="hover:bg-blue-50">
+                            <td className="px-4 py-3 text-sm text-gray-700">{worker.name}</td>
+                            <td className="px-4 py-3 text-sm text-gray-700">{worker.email}</td>
+                            <td className="px-4 py-3 text-sm text-gray-700">{worker.role}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-gray-600">No workers are currently registered.</p>
+                )}
+              </div>
+            </div>
+          )}
+
+        </main>
+      </div>
+
     </div>
   );
 }

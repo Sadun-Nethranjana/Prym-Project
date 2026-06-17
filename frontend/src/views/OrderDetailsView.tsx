@@ -1,6 +1,9 @@
-import { ArrowLeft, Play } from "lucide-react";
+import { useState } from "react";
+import { ArrowLeft, Play, Edit3 } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import type { Role, RowFields } from "@/types/messages";
 
@@ -13,6 +16,7 @@ interface Props {
   fields: RowFields;
   disabled?: boolean;
   onConfirm: () => void;
+  onManualSave: (count: number) => void;
   onBack: () => void;
   onLogout: () => void;
 }
@@ -37,9 +41,11 @@ export function OrderDetailsView({
   fields,
   disabled,
   onConfirm,
+  onManualSave,
   onBack,
   onLogout,
 }: Props) {
+  const [manualCount, setManualCount] = useState<string>(String(fields.defect_count ?? 0));
   return (
     <div className="flex min-h-screen flex-col bg-grid">
       <AppHeader
@@ -69,6 +75,10 @@ export function OrderDetailsView({
               label="Qty with tolerance"
               value={fields.qty_with_tolerance}
             />
+            <DetailTile
+              label="Current defects"
+              value={fields.defect_count}
+            />
           </div>
 
           <div className="space-y-1">
@@ -78,6 +88,37 @@ export function OrderDetailsView({
             <p className="px-4 text-xs text-muted-foreground">
               Confirm starts live defect detection and saves counts to the production sheet in real time.
             </p>
+          </div>
+
+          <div className="grid gap-3 lg:grid-cols-[1fr_auto] lg:items-end">
+            <div>
+              <Label htmlFor="manual-defect-count">Manual defect count</Label>
+              <Input
+                id="manual-defect-count"
+                type="number"
+                min="0"
+                value={manualCount}
+                onChange={(e) => setManualCount(e.target.value)}
+                disabled={disabled}
+              />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="w-full lg:w-auto"
+              onClick={() => {
+                const value = Number(manualCount);
+                if (!Number.isFinite(value) || value < 0) {
+                  return;
+                }
+                onManualSave(value);
+              }}
+              disabled={disabled || manualCount.trim() === ""}
+            >
+              <Edit3 className="h-5 w-5" />
+              Manual defect count
+            </Button>
           </div>
 
           <div className="flex gap-3">
